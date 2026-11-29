@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "geocode": "node --no-warnings scripts/geocode.ts"
   },
   "dependencies": {
     "next": "16.4.6",

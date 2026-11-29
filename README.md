@@ -1,36 +1,45 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# CEDT Intern Viewer (part 2)
 
-## Getting Started
-
-First, run the development server:
+Shows the openings scraped from cedtintern.cp.eng.chula.ac.th as cards, with filters and a
+"ที่ฝึกงานใกล้ฉัน" (near me) mode.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+pnpm install
+pnpm dev        # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Data flow
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. Part 1 (`../cedt_intern_scraper.ipynb`) writes `../cedt_openings_raw.json`.
+2. The page reads that file **on every request**, and the open tab polls `/api/openings`
+   every 30 s (and on window focus). A new scrape shows up without restarting or reloading.
+3. Office coordinates live in `data/geocache.json`. When a scrape brings a new address, the
+   server geocodes it in the background. You can also run it yourself:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+   ```bash
+   pnpm geocode
+   ```
 
-## Learn More
+Geocoding order: the Google Maps link the company pasted → Google Geocoding API (only if
+`GOOGLE_MAPS_API_KEY` is set) → OpenStreetMap Nominatim (free) → district/postcode centre.
+Distances from district-level pins show with a `~`. To fix a wrong pin, edit its entry in
+`data/geocache.json` (set `lat`, `lng`, `"source": "manual"`). Existing entries are never
+overwritten.
 
-To learn more about Next.js, take a look at the following resources:
+## Near me
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+The browser's Geolocation API gets your position. It works on `localhost` or HTTPS, and you
+don't need a Google key for it. Cards then sort by straight-line distance, and you can filter by
+radius. **นำทาง** opens Google Maps directions (public transit) from where you are.
+**เริ่มจากจุฬาฯ** uses the Faculty of Engineering as the starting point instead.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Optional `.env.local`
 
-## Deploy on Vercel
+```bash
+OPENINGS_JSON_PATH=/path/to/cedt_openings_raw.json   # default: ../cedt_openings_raw.json
+GOOGLE_MAPS_API_KEY=...                              # more accurate geocoding of Thai addresses
+ATHENA_SESSION=...                                   # athena_session cookie, to show company logos
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Company logos need the login cookie. Without `ATHENA_SESSION` the cards show initials instead.
+Logos are cached in `data/logos/` (git-ignored).
