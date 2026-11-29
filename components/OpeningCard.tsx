@@ -13,10 +13,15 @@ const WORK_STYLE: Record<WorkType, string> = {
 
 function fmtDate(iso: string | null) {
   if (!iso) return null;
-  return new Date(iso).toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "2-digit" });
+  return new Date(iso).toLocaleDateString("th-TH", {
+    day: "numeric",
+    month: "short",
+    year: "2-digit",
+    timeZone: "Asia/Bangkok",
+  });
 }
 
-function Logo({ o }: { o: Opening }) {
+function Logo({ o, enabled }: { o: Opening; enabled: boolean }) {
   const [broken, setBroken] = useState(false);
   const img = useRef<HTMLImageElement>(null);
   // The image may fail before React hydrates and attaches onError.
@@ -25,7 +30,7 @@ function Logo({ o }: { o: Opening }) {
     if (el?.complete && el.naturalWidth === 0) setBroken(true);
   }, []);
   const initials = (o.companyNameEn || o.companyNameTh).replace(/^(บริษัท|ธนาคาร)\s*/, "").slice(0, 2).toUpperCase();
-  if (!o.logoUrl || broken) {
+  if (!enabled || !o.logoUrl || broken) {
     return (
       <div className="grid size-12 shrink-0 place-items-center rounded-xl bg-zinc-100 text-sm font-semibold text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
         {initials}
@@ -47,10 +52,15 @@ function Logo({ o }: { o: Opening }) {
 
 export function OpeningCard({
   o,
+  isNew,
+  logos,
   distance,
   origin,
 }: {
   o: Opening;
+  isNew: boolean;
+  /** Visitor supplied their cedtintern cookie, so /api/logo can fetch logos. */
+  logos: boolean;
   distance: number | null;
   origin: LatLng | null;
 }) {
@@ -63,7 +73,7 @@ export function OpeningCard({
   return (
     <article className="group flex flex-col rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-zinc-800 dark:bg-zinc-900">
       <header className="flex items-start gap-3">
-        <Logo o={o} />
+        <Logo key={String(logos)} o={o} enabled={logos} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium text-zinc-500 dark:text-zinc-400" title={o.companyNameTh}>
             {o.companyNameEn || o.companyNameTh}
@@ -99,7 +109,16 @@ export function OpeningCard({
           )}
         </span>
         <span className={`rounded-lg px-2.5 py-1 text-sm font-medium ${WORK_STYLE[o.workType]}`}>{o.workType}</span>
-        {!o.accepting && (
+        {isNew && (
+          <span className="rounded-lg bg-rose-100 px-2.5 py-1 text-sm font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+            ใหม่
+          </span>
+        )}
+        {!o.active ? (
+          <span className="rounded-lg bg-red-50 px-2.5 py-1 text-sm font-medium text-red-600 dark:bg-red-500/10 dark:text-red-400">
+            ถูกนำออกจากเว็บแล้ว
+          </span>
+        ) : !o.accepting && (
           <span className="rounded-lg bg-red-50 px-2.5 py-1 text-sm font-medium text-red-600 dark:bg-red-500/10 dark:text-red-400">
             ปิดรับสมัคร
           </span>

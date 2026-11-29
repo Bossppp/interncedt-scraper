@@ -1,14 +1,4 @@
-// Turns office addresses into coordinates and caches them in data/geocache.json.
-// Order of preference:
-//   1. A Google Maps link the company pasted (exact pin).
-//   2. Google Geocoding API, when GOOGLE_MAPS_API_KEY is set.
-//   3. OpenStreetMap Nominatim (free, 1 request/second), falling back to the
-//      district or postcode centre when the street-level lookup fails.
-// Used by both `pnpm geocode` and the server's background refresh.
-
-import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
-import path from "node:path";
-import { findMapUrl, locationKey, tidy, type RawOpening } from "./raw.ts";
+import { findMapUrl, tidy, type RawOpening } from "./raw.ts";
 
 export type GeoPrecision = "exact" | "street" | "district" | "none";
 
@@ -21,25 +11,7 @@ export type GeoEntry = {
   updatedAt: string;
 };
 
-export type GeoCache = Record<string, GeoEntry>;
-
 const UA = "cedt-intern-viewer/0.1 (local student project)";
-
-export async function readGeoCache(file: string): Promise<GeoCache> {
-  try {
-    return JSON.parse(await readFile(file, "utf8")) as GeoCache;
-  } catch {
-    return {};
-  }
-}
-
-async function writeGeoCache(file: string, cache: GeoCache) {
-  await mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  const sorted = Object.fromEntries(Object.entries(cache).sort(([a], [b]) => a.localeCompare(b)));
-  await writeFile(tmp, JSON.stringify(sorted, null, 2) + "\n");
-  await rename(tmp, file);
-}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -134,7 +106,7 @@ async function google(address: string, key: string) {
   return { ...g.location, precise: g.location_type !== "APPROXIMATE" };
 }
 
-async function geocodeOne(o: RawOpening): Promise<GeoEntry> {
+export async function geocodeOne(o: RawOpening): Promise<GeoEntry> {
   const now = new Date().toISOString();
   const mapUrl = findMapUrl(o);
   if (mapUrl) {
@@ -220,44 +192,4 @@ async function geocodeOne(o: RawOpening): Promise<GeoEntry> {
     if (c) return { ...c, precision: "district", source: "nominatim", query: q, updatedAt: now };
   }
   return { lat: null, lng: null, precision: "none", source: "none", query: full, updatedAt: now };
-}
-
-/**
- * Geocodes every office in `openings` that is not yet in the cache.
- * Saves after each lookup so an interrupted run keeps its progress.
- */
-export async function geocodeMissing(
-  openings: RawOpening[],
-  cacheFile: string,
-  log: (msg: string) => void = () => {},
-): Promise<{ added: number; failed: number }> {
-  const cache = await readGeoCache(cacheFile);
-  const todo = new Map<string, RawOpening>();
-  for (const o of openings) {
-    const k = locationKey(o);
-    if (!cache[k] && !todo.has(k)) todo.set(k, o);
-  }
-  let added = 0;
-  let failed = 0;
-  let i = 0;
-  for (const [k, o] of todo) {
-    i++;
-    // Another process (CLI vs dev server) may have filled it meanwhile.
-    if ((await readGeoCache(cacheFile))[k]) continue;
-    try {
-      const entry = await geocodeOne(o);
-      // Merge into the latest file contents so concurrent runs don't clobber each other.
-      Object.assign(cache, await readGeoCache(cacheFile));
-      cache[k] = entry;
-      if (entry.precision === "none") failed++;
-      else added++;
-      log(`[${i}/${todo.size}] ${entry.precision.padEnd(8)} ${o.company.companyNameEn ?? o.company.companyNameTh} — ${entry.query ?? ""}`);
-    } catch (err) {
-      failed++;
-      log(`[${i}/${todo.size}] error    ${o.company.companyNameEn}: ${(err as Error).message}`);
-      continue; // not cached, so it is retried next run
-    }
-    await writeGeoCache(cacheFile, cache);
-  }
-  return { added, failed };
 }

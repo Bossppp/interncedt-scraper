@@ -1,45 +1,56 @@
-# CEDT Intern Viewer (part 2)
+# CEDT Internships
 
-Shows the openings scraped from cedtintern.cp.eng.chula.ac.th as cards, with filters and a
-"ที่ฝึกงานใกล้ฉัน" (near me) mode.
+All internship openings from [cedtintern.cp.eng.chula.ac.th](https://cedtintern.cp.eng.chula.ac.th) on one page,
+as cards you can search, filter and sort. No login needed to browse.
 
-```bash
-pnpm install
-pnpm dev        # http://localhost:3000
-```
+🔗 **https://interncedt-scraper.bosspee.com**
 
-## Data flow
+## Features
 
-1. Part 1 (`../cedt_intern_scraper.ipynb`) writes `../cedt_openings_raw.json`.
-2. The page reads that file **on every request**, and the open tab polls `/api/openings`
-   every 30 s (and on window focus). A new scrape shows up without restarting or reloading.
-3. Office coordinates live in `data/geocache.json`. When a scrape brings a new address, the
-   server geocodes it in the background. You can also run it yourself:
+- **Opening cards** show the company, position and pay. Daily pay also shows a monthly estimate. Each card
+  has the work type (Hybrid / On-Site / Work From Home), the location, the quota, how many students are
+  interested and the internship dates.
+- **Search and filter** by company, position, location, tag or work type, or show only paid positions.
+- **Sort** by pay, distance, newest, interest, quota or company name.
+- **"ใหม่" (new) badge** on openings that appeared in the last 3 days.
+- **Updates every 6 hours.** If you keep the page open, new data appears on its own. You don't need to refresh.
+- **Link to the original page.** "ดูรายละเอียด" opens the opening on the CEDT site, where you can apply.
 
-   ```bash
-   pnpm geocode
-   ```
+## 📍 Internships near me
 
-Geocoding order: the Google Maps link the company pasted → Google Geocoding API (only if
-`GOOGLE_MAPS_API_KEY` is set) → OpenStreetMap Nominatim (free) → district/postcode centre.
-Distances from district-level pins show with a `~`. To fix a wrong pin, edit its entry in
-`data/geocache.json` (set `lat`, `lng`, `"source": "manual"`). Existing entries are never
-overwritten.
+Click **"ใช้ตำแหน่งของฉัน"** and let your browser share your location. Cards are then sorted from nearest
+to farthest, and you can limit them to within 5 / 10 / 20 / 50 km.
 
-## Near me
+- Distances are **straight-line**, not travel distance.
+- A `~` before a distance means that company's location is only known to the district, so it may be off.
+- **🧭 นำทาง** opens Google Maps with public transit directions from where you are.
+- If you'd rather not share your location, click **"เริ่มจากจุฬาฯ"** to measure from the Faculty of Engineering.
 
-The browser's Geolocation API gets your position. It works on `localhost` or HTTPS, and you
-don't need a Google key for it. Cards then sort by straight-line distance, and you can filter by
-radius. **นำทาง** opens Google Maps directions (public transit) from where you are.
-**เริ่มจากจุฬาฯ** uses the Faculty of Engineering as the starting point instead.
+Your location is used only inside your browser. It is never sent to the server.
 
-## Optional `.env.local`
+## 🖼️ Seeing company logos
 
-```bash
-OPENINGS_JSON_PATH=/path/to/cedt_openings_raw.json   # default: ../cedt_openings_raw.json
-GOOGLE_MAPS_API_KEY=...                              # more accurate geocoding of Thai addresses
-ATHENA_SESSION=...                                   # athena_session cookie, to show company logos
-```
+Logos on the CEDT site are only visible when you're logged in, so cards show the company's initials by
+default. To see the logos:
 
-Company logos need the login cookie. Without `ATHENA_SESSION` the cards show initials instead.
-Logos are cached in `data/logos/` (git-ignored).
+1. Log in to [cedtintern.cp.eng.chula.ac.th](https://cedtintern.cp.eng.chula.ac.th/opening).
+2. Press F12 → **Application** tab → **Cookies** → copy the value of `athena_session`.
+3. Paste it into the **"อยากเห็นโลโก้บริษัท?"** box on the site.
+
+The cookie stays in your own browser and expires after 12 hours. The site uses it only to load logos and
+never stores it on the server. You can click "ลบ cookie" any time to remove it.
+
+## Good to know
+
+- All data comes from the CEDT site. If anything differs, **the CEDT site is the source of truth**.
+- A yellow bar at the top means the latest data fetch failed, so what you see may be out of date.
+- Openings that are closed or have been taken down from the CEDT site are hidden. Untick
+  **"เปิดรับสมัครอยู่"** to show them.
+
+## How it works
+
+Every 6 hours the system pulls openings from the CEDT site. It finds each company's coordinates from the
+Google Maps link the company attached, or from the address via OpenStreetMap. Everything is stored in
+Supabase, and the site is built with Next.js.
+
+Found a problem or have an idea? Open an issue in this repo.

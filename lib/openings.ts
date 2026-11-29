@@ -1,116 +1,128 @@
 import "server-only";
-import { readFile, stat } from "node:fs/promises";
-import { GEOCACHE_PATH, OPENINGS_JSON_PATH, SITE_BASE } from "./config";
-import { geocodeMissing, readGeoCache, type GeoCache } from "./geocode";
-import { findMapUrl, locationKey, tidy, type RawOpening } from "./raw";
-import type { Opening, OpeningsPayload, WorkType } from "./types";
+import { cacheLife, cacheTag } from "next/cache";
+import { createClient } from "@supabase/supabase-js";
+import type { Opening, OpeningsPayload, ScrapeStatus, WorkType } from "./types";
 
-const WORKDAYS_PER_MONTH = 22;
+export const OPENINGS_TAG = "openings";
+const SITE_BASE = "https://cedtintern.cp.eng.chula.ac.th";
+const WORK_TYPES = new Set(["Hybrid", "On-Site", "Work From Home"]);
 
-function salary(o: RawOpening): { text: string; monthly: number | null } {
-  const type = o.compensationType?.compensationType ?? null;
-  const amt = o.compensationAmount;
-  if (type === "ไม่มีค่าตอบแทน") return { text: "ไม่มีค่าตอบแทน", monthly: 0 };
-  if (amt == null || amt === 0) return { text: "ไม่ระบุ", monthly: null };
-  const n = amt.toLocaleString("th-TH");
-  switch (type) {
-    case "บาท/วัน":
-      return { text: `${n} บาท/วัน`, monthly: amt * WORKDAYS_PER_MONTH };
-    case "บาท/เดือน":
-      return { text: `${n} บาท/เดือน`, monthly: amt };
-    case "บาท (เหมาจ่าย)": {
-      // Lump sum over the whole internship; spread across its months.
-      const months = monthsBetween(o.startDate, o.endDate) ?? 2;
-      return { text: `${n} บาท (เหมาจ่าย)`, monthly: Math.round(amt / months) };
-    }
-    default:
-      return { text: `${n} ${type ?? "บาท"}`, monthly: null };
-  }
+type Row = {
+  opening_id: number;
+  session_id: number;
+  company_name_th: string;
+  company_name_en: string;
+  logo_url: string | null;
+  website: string | null;
+  title: string;
+  salary_text: string;
+  salary_monthly: number | null;
+  work_type: string;
+  office_name: string;
+  address: string;
+  location_note: string;
+  company_map_url: string | null;
+  location_key: string;
+  tags: string[];
+  quota: number | null;
+  start_date: string | null;
+  end_date: string | null;
+  is_accepting: boolean;
+  coop: boolean;
+  applicants: number | null;
+  is_active: boolean;
+  first_seen_at: string;
+};
+type Geo = { location_key: string; lat: number | null; lng: number | null; precision: Opening["geoPrecision"] };
+
+function db() {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  if (!url || !key) return null;
+  return createClient(url, key, { auth: { persistSession: false } });
 }
 
-function monthsBetween(a: string | null, b: string | null) {
-  if (!a || !b) return null;
-  const ms = new Date(b).getTime() - new Date(a).getTime();
-  return ms > 0 ? Math.max(1, ms / (30 * 864e5)) : null;
-}
-
-function workType(w: string | null): WorkType {
-  if (w === "Hybrid" || w === "On-Site" || w === "Work From Home") return w;
-  return "ไม่ระบุ";
-}
-
-function normalize(o: RawOpening, geo: GeoCache): Opening {
-  const s = salary(o);
-  const address = tidy(o.officeAddressLine1);
-  const officeName = tidy(o.officeName);
-  const companyMap = findMapUrl(o);
-  const g = geo[locationKey(o)];
-  const searchQuery = [address || officeName, o.company.companyNameTh].filter(Boolean).join(" ");
+function toOpening(r: Row, g: Geo | undefined): Opening {
+  const searchQuery = [r.address || r.office_name, r.company_name_th].filter(Boolean).join(" ");
   const mapUrl =
-    companyMap ??
+    r.company_map_url ??
     (g?.precision === "exact" && g.lat != null
       ? `https://www.google.com/maps/search/?api=1&query=${g.lat},${g.lng}`
       : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(searchQuery)}`);
-
   return {
-    id: o.openingId,
-    link: `${SITE_BASE}/opening/${o.openingId}/session/${o.sessionId}`,
-    companyNameTh: (o.company.companyNameTh ?? "").trim(),
-    companyNameEn: (o.company.companyNameEn ?? "").trim(),
-    logoUrl: o.company.logoUrl || null,
-    website: o.company.website || null,
-    title: o.title.trim(),
-    salaryText: s.text,
-    salaryMonthly: s.monthly,
-    workType: workType(o.workingCondition),
-    officeName,
-    address,
-    locationNote: tidy(o.officeAddressLine2),
+    id: r.opening_id,
+    link: `${SITE_BASE}/opening/${r.opening_id}/session/${r.session_id}`,
+    companyNameTh: r.company_name_th,
+    companyNameEn: r.company_name_en,
+    logoUrl: r.logo_url,
+    website: r.website,
+    title: r.title,
+    salaryText: r.salary_text,
+    salaryMonthly: r.salary_monthly,
+    workType: (WORK_TYPES.has(r.work_type) ? r.work_type : "ไม่ระบุ") as WorkType,
+    officeName: r.office_name,
+    address: r.address,
+    locationNote: r.location_note,
     mapUrl,
-    hasCompanyMapLink: Boolean(companyMap),
+    hasCompanyMapLink: Boolean(r.company_map_url),
     lat: g?.lat ?? null,
     lng: g?.lng ?? null,
-    geoPrecision: g ? g.precision : "pending",
-    tags: (o.tags ?? []).map((t) => t.tagName.trim()).filter(Boolean),
-    quota: o.quota,
-    startDate: o.startDate,
-    endDate: o.endDate,
-    accepting: o.isAcceptingApplication,
-    coop: o.openForCooperativeInternship,
-    applicants: o.inStudentDraftCount,
+    geoPrecision: g?.precision ?? "none",
+    tags: r.tags ?? [],
+    quota: r.quota,
+    startDate: r.start_date,
+    endDate: r.end_date,
+    accepting: r.is_accepting,
+    coop: r.coop,
+    applicants: r.applicants,
+    active: r.is_active,
+    firstSeenAt: r.first_seen_at,
   };
 }
 
-// One background geocoding job per server process.
-const g = globalThis as unknown as { __geocodeJob?: Promise<unknown> | null };
-
-function kickGeocode(raw: RawOpening[]) {
-  if (g.__geocodeJob) return;
-  g.__geocodeJob = geocodeMissing(raw, GEOCACHE_PATH, (m) => console.log(`[geocode] ${m}`))
-    .catch((e) => console.error("[geocode] failed", e))
-    .finally(() => {
-      g.__geocodeJob = null;
-    });
-}
-
-/** Reads the scraper output fresh from disk, so a new scrape shows up on the next request. */
+/**
+ * Cached until the scraper calls /api/revalidate (or at most an hour, as a fallback
+ * when SITE_URL/REVALIDATE_SECRET aren't configured on the scraper side).
+ */
 export async function loadOpenings(): Promise<OpeningsPayload> {
-  const [rawText, jsonStat, geo, geoStat] = await Promise.all([
-    readFile(OPENINGS_JSON_PATH, "utf8"),
-    stat(OPENINGS_JSON_PATH),
-    readGeoCache(GEOCACHE_PATH),
-    stat(GEOCACHE_PATH).catch(() => null),
+  "use cache";
+  cacheTag(OPENINGS_TAG);
+  cacheLife("hours");
+
+  const client = db();
+  if (!client) {
+    return { openings: [], version: "unconfigured", lastSuccessAt: null, lastRun: null, configured: false };
+  }
+
+  const [runs, latestOk] = await Promise.all([
+    client.from("scrape_runs").select("status, started_at, finished_at, error").order("started_at", { ascending: false }).limit(1),
+    client
+      .from("scrape_runs")
+      .select("session_id, finished_at")
+      .eq("status", "success")
+      .order("started_at", { ascending: false })
+      .limit(1),
   ]);
-  const raw = (JSON.parse(rawText) as RawOpening[]).filter((o) => o.isPublished !== false);
-  const openings = raw.map((o) => normalize(o, geo));
-  const pendingGeocode = new Set(raw.filter((o) => !geo[locationKey(o)]).map(locationKey)).size;
-  if (pendingGeocode > 0) kickGeocode(raw);
+  if (runs.error) throw new Error(runs.error.message);
+  if (latestOk.error) throw new Error(latestOk.error.message);
+  const ok = latestOk.data[0] as { session_id: number; finished_at: string } | undefined;
+  const lastRun = (runs.data[0] as ScrapeStatus | undefined) ?? null;
+
+  // Latest internship session only; closed openings are kept so the UI can show them.
+  let q = client.from("openings").select("*").order("opening_id");
+  if (ok?.session_id) q = q.eq("session_id", ok.session_id);
+  const [rows, geos] = await Promise.all([q.limit(2000), client.from("geocodes").select("location_key, lat, lng, precision")]);
+  if (rows.error) throw new Error(rows.error.message);
+  if (geos.error) throw new Error(geos.error.message);
+
+  const geoByKey = new Map((geos.data as Geo[]).map((g) => [g.location_key, g]));
+  const openings = (rows.data as Row[]).map((r) => toOpening(r, geoByKey.get(r.location_key)));
 
   return {
     openings,
-    version: `${jsonStat.mtimeMs}-${geoStat?.mtimeMs ?? 0}`,
-    scrapedAt: jsonStat.mtime.toISOString(),
-    pendingGeocode,
-    source: OPENINGS_JSON_PATH,
+    version: `${lastRun?.started_at ?? ""}|${lastRun?.status ?? ""}|${openings.length}`,
+    lastSuccessAt: ok?.finished_at ?? null,
+    lastRun,
+    configured: true,
   };
 }

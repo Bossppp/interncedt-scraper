@@ -1,27 +1,46 @@
 import { Suspense } from "react";
-import { connection } from "next/server";
 import { loadOpenings } from "@/lib/openings";
 import { OpeningsBrowser } from "@/components/OpeningsBrowser";
 
+function Notice({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="mx-auto max-w-xl px-6 py-24 text-center">
+      <h1 className="text-xl font-semibold">{title}</h1>
+      <div className="mt-2 text-sm text-zinc-500">{children}</div>
+    </div>
+  );
+}
+
 async function Openings() {
-  // Read the scraper JSON on every request so a new scrape shows up immediately.
-  await connection();
+  // Cached (tag "openings"); the scraper invalidates it via /api/revalidate after each run.
   const result = await loadOpenings().then(
     (data) => ({ data }),
     (err: Error) => ({ err }),
   );
-  if ("data" in result) return <OpeningsBrowser initial={result.data} />;
-  return (
-    <div className="mx-auto max-w-xl px-6 py-24 text-center">
-      <h1 className="text-xl font-semibold">อ่านไฟล์ข้อมูลไม่ได้</h1>
-      <p className="mt-2 text-sm text-zinc-500">
-        ตรวจว่ามี <code>cedt_openings_raw.json</code> หรือกำหนด <code>OPENINGS_JSON_PATH</code> ใน .env.local
-      </p>
-      <pre className="mt-4 overflow-auto rounded-lg bg-zinc-100 p-3 text-left text-xs dark:bg-zinc-900">
-        {result.err.message}
-      </pre>
-    </div>
-  );
+  if ("err" in result) {
+    return (
+      <Notice title="โหลดข้อมูลไม่สำเร็จ">
+        <pre className="mt-4 overflow-auto rounded-lg bg-zinc-100 p-3 text-left text-xs dark:bg-zinc-900">
+          {result.err.message}
+        </pre>
+      </Notice>
+    );
+  }
+  if (!result.data.configured) {
+    return (
+      <Notice title="ยังไม่ได้ตั้งค่าฐานข้อมูล">
+        ใส่ <code>SUPABASE_URL</code> และ <code>SUPABASE_ANON_KEY</code> ใน .env.local (ดู README)
+      </Notice>
+    );
+  }
+  if (!result.data.openings.length) {
+    return (
+      <Notice title="ยังไม่มีข้อมูล">
+        รัน <code>pnpm scrape</code> (หรือ <code>pnpm scrape --from-json …</code>) เพื่อเติมข้อมูลครั้งแรก
+      </Notice>
+    );
+  }
+  return <OpeningsBrowser initial={result.data} />;
 }
 
 function Skeleton() {

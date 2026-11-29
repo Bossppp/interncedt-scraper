@@ -7,9 +7,11 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "geocode": "node --no-warnings scripts/geocode.ts"
+    "scrape": "node --no-warnings --env-file-if-exists=.env.local scripts/scrape.ts",
+    "schedule": "node --no-warnings scripts/schedule.ts"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.119.2",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0"

@@ -1,15 +1,31 @@
 "use client";
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import type { OpeningsPayload, WorkType } from "@/lib/types";
+import type { Opening, OpeningsPayload, WorkType } from "@/lib/types";
 import { CHULA_ENG, distanceKm, type LatLng } from "@/lib/geo-client";
 import { OpeningCard } from "./OpeningCard";
+import { LogoCookiePanel } from "./LogoCookiePanel";
 
 const WORK_TYPES: WorkType[] = ["Hybrid", "On-Site", "Work From Home", "ไม่ระบุ"];
 const RADII = [5, 10, 20, 50] as const;
-const POLL_MS = 30_000;
+const POLL_MS = 5 * 60_000; // data only changes every 6 h; focus also triggers a check
 
-type Sort = "distance" | "salary" | "company" | "popular" | "quota";
+export function fmtDateTime(iso: string) {
+  return new Date(iso).toLocaleString("th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" });
+}
+
+/**
+ * "New" = first seen in the 3 days before the latest scrape, but not part of the very first
+ * import (otherwise everything would be new right after seeding).
+ */
+function newCutoff(data: OpeningsPayload): number | null {
+  if (!data.lastSuccessAt || !data.openings.length) return null;
+  const firstImport = Math.min(...data.openings.map((o) => Date.parse(o.firstSeenAt)));
+  return Math.max(firstImport + 3_600_000, Date.parse(data.lastSuccessAt) - 3 * 86_400_000);
+}
+const isNew = (o: Opening, cutoff: number | null) => cutoff != null && Date.parse(o.firstSeenAt) > cutoff;
+
+type Sort = "newest" | "distance" | "salary" | "company" | "popular" | "quota";
 type Origin = { point: LatLng; label: string; accuracy?: number };
 type LocState = "idle" | "locating" | "denied" | "error";
 
@@ -35,14 +51,14 @@ function useLiveOpenings(initial: OpeningsPayload) {
 
   useEffect(() => {
     // Poll faster while the server is still geocoding new offices.
-    const id = setInterval(refresh, data.pendingGeocode > 0 ? 8_000 : POLL_MS);
+    const id = setInterval(refresh, POLL_MS);
     const onFocus = () => refresh();
     window.addEventListener("focus", onFocus);
     return () => {
       clearInterval(id);
       window.removeEventListener("focus", onFocus);
     };
-  }, [refresh, data.pendingGeocode]);
+  }, [refresh]);
 
   return { data, justUpdated };
 }
@@ -59,6 +75,7 @@ export function OpeningsBrowser({ initial }: { initial: OpeningsPayload }) {
   const [origin, setOrigin] = useState<Origin | null>(null);
   const [radius, setRadius] = useState<number | null>(null);
   const [locState, setLocState] = useState<LocState>("idle");
+  const [logos, setLogos] = useState(false);
 
   const tagCounts = useMemo(() => {
     const m = new Map<string, number>();
@@ -99,7 +116,7 @@ export function OpeningsBrowser({ initial }: { initial: OpeningsPayload }) {
       d: origin && o.lat != null && o.lng != null ? distanceKm(origin.point, { lat: o.lat, lng: o.lng }) : null,
     }));
     const filtered = withDist.filter(({ o, d }) => {
-      if (openOnly && !o.accepting) return false;
+      if (openOnly && (!o.accepting || !o.active)) return false;
       if (paidOnly && !(o.salaryMonthly && o.salaryMonthly > 0)) return false;
       if (types.size && !types.has(o.workType)) return false;
       if (tag && !o.tags.includes(tag)) return false;
@@ -116,6 +133,8 @@ export function OpeningsBrowser({ initial }: { initial: OpeningsPayload }) {
       switch (sort) {
         case "distance":
           return nullsLast(a.d, b.d, 1);
+        case "newest":
+          return Date.parse(b.o.firstSeenAt) - Date.parse(a.o.firstSeenAt) || b.o.id - a.o.id;
         case "salary":
           return nullsLast(a.o.salaryMonthly, b.o.salaryMonthly, -1);
         case "popular":
@@ -129,6 +148,8 @@ export function OpeningsBrowser({ initial }: { initial: OpeningsPayload }) {
     return filtered;
   }, [data.openings, origin, openOnly, paidOnly, types, tag, radius, q, sort]);
 
+  const newSince = newCutoff(data);
+  const newCount = data.openings.filter((o) => o.active && isNew(o, newSince)).length;
   const located = data.openings.filter((o) => o.lat != null).length;
   const toggleType = (t: WorkType) =>
     setTypes((prev) => {
@@ -149,26 +170,36 @@ export function OpeningsBrowser({ initial }: { initial: OpeningsPayload }) {
     <div className="mx-auto w-full max-w-7xl px-4 pb-16 sm:px-6">
       <header className="flex flex-col gap-2 pt-10 pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">ที่ฝึกงาน CEDT 2027</h1>
+          <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">ที่ฝึกงาน CEDT 2027 สำหรับปี 3</h1>
           <p className="mt-1 text-zinc-500 dark:text-zinc-400">
-            {data.openings.length} ตำแหน่ง · อัปเดตข้อมูลล่าสุด{" "}
-            {new Date(data.scrapedAt).toLocaleString("th-TH", { dateStyle: "medium", timeStyle: "short" })}
+            {data.openings.filter((o) => o.active).length} ตำแหน่ง
+            {data.lastSuccessAt && <> · ดึงข้อมูลล่าสุด {fmtDateTime(data.lastSuccessAt)}</>}
+            {newCount > 0 && <> · <span className="font-medium text-rose-600 dark:text-rose-400">ใหม่ {newCount}</span></>}
           </p>
         </div>
         <p
           className={`text-xs transition ${justUpdated ? "text-green-600 dark:text-green-400" : "text-zinc-400"}`}
           aria-live="polite"
         >
-          {justUpdated ? "✓ โหลดข้อมูลใหม่แล้ว" : "● อัปเดตอัตโนมัติเมื่อ scrape ใหม่"}
-          {data.pendingGeocode > 0 && ` · กำลังหาพิกัด ${data.pendingGeocode} ที่`}
+          {justUpdated ? "✓ โหลดข้อมูลใหม่แล้ว" : "● อัปเดตอัตโนมัติทุก 6 ชม."}
         </p>
       </header>
+
+      {data.lastRun && (data.lastRun.status === "failed" || data.lastRun.status === "auth_expired") && (
+        <p className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+          ⚠️ การดึงข้อมูลรอบล่าสุด ({fmtDateTime(data.lastRun.started_at)}){" "}
+          {data.lastRun.status === "auth_expired" ? "ล้มเหลวเพราะ cookie ของผู้ดูแลหมดอายุ" : "ล้มเหลว"} —
+          ข้อมูลที่เห็นอาจยังไม่ใช่ล่าสุด
+        </p>
+      )}
+
+      <LogoCookiePanel enabled={logos} onChange={setLogos} />
 
       {/* Near me */}
       <section className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 dark:border-sky-900 dark:bg-sky-950/40">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
           <div className="flex-1">
-            <h2 className="font-semibold text-sky-900 dark:text-sky-200">📍 ที่ฝึกงานใกล้ฉัน</h2>
+            <h2 className="font-semibold text-sky-900 dark:text-sky-200">ที่ฝึกงานใกล้ฉัน</h2>
             <p className="text-sm text-sky-800/80 dark:text-sky-300/80">
               {origin
                 ? `วัดจาก${origin.label}${origin.accuracy ? ` (แม่นยำ ±${Math.round(origin.accuracy)} ม.)` : ""} · ระยะทางเป็นเส้นตรง, “~” คือพิกัดระดับเขต`
@@ -275,6 +306,7 @@ export function OpeningsBrowser({ initial }: { initial: OpeningsPayload }) {
                 ใกล้ที่สุด
               </option>
               <option value="salary">ค่าตอบแทนสูงสุด</option>
+              <option value="newest">เพิ่มเข้ามาล่าสุด</option>
               <option value="popular">คนสนใจเยอะสุด</option>
               <option value="quota">รับจำนวนมากสุด</option>
               <option value="company">ชื่อบริษัท A–Z</option>
@@ -289,7 +321,7 @@ export function OpeningsBrowser({ initial }: { initial: OpeningsPayload }) {
       ) : (
         <div className="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
           {rows.map(({ o, d }) => (
-            <OpeningCard key={o.id} o={o} distance={d} origin={origin?.point ?? null} />
+            <OpeningCard key={o.id} o={o} logos={logos} isNew={isNew(o, newSince)} distance={d} origin={origin?.point ?? null} />
           ))}
         </div>
       )}

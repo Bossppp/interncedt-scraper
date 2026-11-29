@@ -1,36 +1,31 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import path from "node:path";
-import { connection } from "next/server";
-import { SITE_BASE } from "@/lib/config";
+import { cookies } from "next/headers";
+import { CEDT_BASE, cedtHeaders } from "@/lib/cedt-api";
 
-// Company logos on cedtintern need the login cookie, so the browser can't load them directly.
-// This proxies them with ATHENA_SESSION (same cookie as the scraper) and caches them on disk.
-const LOGO_PREFIX = `${SITE_BASE}/api/common/files/company/logo/`;
-const CACHE_DIR = path.join(process.cwd(), "data", "logos");
+// Proxies a company logo using the visitor's own athena_session (set via /api/logo-session).
+// Only logo URLs on cedtintern are allowed, so this can't be used as an open proxy.
+const LOGO_PREFIX = `${CEDT_BASE}/api/common/files/company/logo/`;
+const LOGO_COOKIE = "cedt_logo_session";
 
 export async function GET(request: Request) {
-  await connection();
   const url = new URL(request.url).searchParams.get("url") ?? "";
-  if (!url.startsWith(LOGO_PREFIX)) return new Response("bad url", { status: 400 });
+  if (!url.startsWith(LOGO_PREFIX) || url.includes("..")) return new Response("bad url", { status: 400 });
 
-  const file = path.join(CACHE_DIR, createHash("sha1").update(url).digest("hex"));
-  try {
-    const [body, type] = await Promise.all([readFile(file), readFile(`${file}.type`, "utf8")]);
-    return new Response(body, { headers: { "Content-Type": type, "Cache-Control": "public, max-age=604800" } });
-  } catch {
-    /* not cached yet */
-  }
+  const session = (await cookies()).get(LOGO_COOKIE)?.value;
+  if (!session) return new Response("no session", { status: 401 });
 
-  const session = process.env.ATHENA_SESSION;
-  if (!session) return new Response("no session cookie configured", { status: 404 });
-
-  const res = await fetch(url, { headers: { Cookie: `athena_session=${session}` } });
+  const res = await fetch(url, { headers: cedtHeaders(session) });
+  if (res.status === 401 || res.status === 409) return new Response("session expired", { status: 401 });
   const type = res.headers.get("content-type") ?? "";
   if (!res.ok || !type.startsWith("image/")) return new Response("logo unavailable", { status: 404 });
 
-  const body = Buffer.from(await res.arrayBuffer());
-  await mkdir(CACHE_DIR, { recursive: true });
-  await Promise.all([writeFile(file, body), writeFile(`${file}.type`, type)]);
-  return new Response(body, { headers: { "Content-Type": type, "Cache-Control": "public, max-age=604800" } });
+  return new Response(res.body, {
+    headers: {
+      "Content-Type": type,
+      // Per-visitor (depends on their cookie), so only the browser may cache it.
+      "Cache-Control": "private, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
+      // An SVG opened directly must not run scripts on this origin.
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    },
+  });
 }

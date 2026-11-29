@@ -1,7 +1,7 @@
 import { connection } from "next/server";
 import { loadOpenings } from "@/lib/openings";
 
-// Polled by the page so a new scrape (or finished geocoding) appears without a reload.
+// Polled by the page so a new scrape shows up without a reload. Reads the same cache as the page.
 export async function GET(request: Request) {
   await connection();
   const data = await loadOpenings();
