@@ -1,9 +1,9 @@
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AuthExpiredError, fetchAllOpenings, latestSessionId, parseAthenaCookie } from "../lib/cedt-api.ts";
 import { toRow } from "../lib/normalize.ts";
+import { notify } from "../lib/notify.ts";
 import type { RawOpening } from "../lib/raw.ts";
 import { syncOpenings } from "../lib/sync.ts";
 
@@ -16,12 +16,6 @@ const { values: args } = parseArgs({
 });
 
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
-
-function notify(title: string, message: string) {
-  if (process.platform !== "darwin") return;
-  const esc = (s: string) => s.replace(/["\\]/g, "\\$&");
-  execFile("osascript", ["-e", `display notification "${esc(message)}" with title "${esc(title)}" sound name "Basso"`]);
-}
 
 function env(name: string): string {
   const v = process.env[name];
@@ -87,7 +81,10 @@ async function main() {
   const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), {
     auth: { persistSession: false },
   });
-  if (args.geocache) await seedGeocache(db, args.geocache);
+  if (args.geocache) {
+    await seedGeocache(db, args.geocache);
+    if (!args["from-json"]) return;
+  }
 
   const run = await db
     .from("scrape_runs")
@@ -109,13 +106,31 @@ async function main() {
       new_count: r.newCount,
       closed_count: r.closedCount,
     });
-    if (r.newCount > 0) notify("CEDT intern", `มีตำแหน่งใหม่ ${r.newCount} ตำแหน่ง`);
+    if (r.newCount > 0 && !args["from-json"]) {
+      await notify(
+        {
+          level: "info",
+          title: `ตำแหน่งใหม่ ${r.newCount} ตำแหน่ง`,
+          message: `ทั้งหมด ${r.total} ตำแหน่ง · ปิดไป ${r.closedCount}`,
+          fields: r.newOpenings.map((o) => ({ name: o.company || "-", value: `${o.title}\n💰 ${o.salary}` })),
+        },
+        log,
+      );
+    }
     await revalidateSite();
   } catch (e) {
     const auth = e instanceof AuthExpiredError;
     await finish({ status: auth ? "auth_expired" : "failed", error: (e as Error).message.slice(0, 500) });
-    if (auth) notify("CEDT scraper: cookie หมดอายุ", "ล็อกอินเว็บ cedtintern แล้วอัปเดต CEDT_COOKIE ใน .env.local");
-    else notify("CEDT scraper ล้มเหลว", (e as Error).message.slice(0, 120));
+    await notify(
+      auth
+        ? {
+            level: "warn",
+            title: "cookie หมดอายุ",
+            message: "ล็อกอิน cedtintern ใหม่แล้ว set cookie ใหม่บน server",
+          }
+        : { level: "error", title: "scrape ล้มเหลว", message: (e as Error).message.slice(0, 1000) },
+      log,
+    );
     await revalidateSite(); // so the site can show the failed status
     throw e;
   }

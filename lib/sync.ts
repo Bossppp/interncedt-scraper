@@ -20,7 +20,13 @@ export async function syncOpenings(
   db: SupabaseClient,
   raws: RawOpening[],
   log: (m: string) => void = console.log,
-): Promise<{ sessionId: number; total: number; newCount: number; closedCount: number }> {
+): Promise<{
+  sessionId: number;
+  total: number;
+  newCount: number;
+  closedCount: number;
+  newOpenings: { company: string; title: string; salary: string }[];
+}> {
   const published = raws.filter((o) => o.isPublished !== false);
   if (!published.length) throw new Error("scrape returned 0 openings — refusing to mark everything closed");
   const sessionId = Math.max(...published.map((o) => o.sessionId));
@@ -58,11 +64,22 @@ export async function syncOpenings(
     "close missing openings",
   ) as { opening_id: number }[];
 
-  const newCount = rows.filter((r) => !known.has(r.opening_id)).length;
+  const fresh = rows.filter((r) => !known.has(r.opening_id));
+  const newCount = fresh.length;
   log(`openings: ${rows.length} total, ${newCount} new, ${closed.length} closed`);
 
   await geocodeNew(db, published, log);
-  return { sessionId, total: rows.length, newCount, closedCount: closed.length };
+  return {
+    sessionId,
+    total: rows.length,
+    newCount,
+    closedCount: closed.length,
+    newOpenings: fresh.map((r) => ({
+      company: r.company_name_en || r.company_name_th,
+      title: r.title,
+      salary: r.salary_text,
+    })),
+  };
 }
 
 async function geocodeNew(db: SupabaseClient, raws: RawOpening[], log: (m: string) => void) {
